@@ -1,0 +1,81 @@
+name: Sync Slasher names
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report changes without creating or updating a pull request
+        type: boolean
+        default: true
+
+concurrency:
+  group: sync-slasher
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.repository == 'echo000/cod-name-db')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: cndb
+    steps:
+      - name: Check out CNDB
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: cndb
+          persist-credentials: false
+
+      - name: Run importer tests
+        run: python3 -B -m unittest discover -s tests
+
+      - name: Check out published names and captures
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: KingslayerKyle/hash-slinging-slasher
+          ref: main
+          path: slasher
+          persist-credentials: false
+          sparse-checkout: |
+            all_names
+            snapshots
+
+      - name: Validate names and report changes
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ -n "$(find ../slasher/all_names ../slasher/snapshots -type l -print -quit)" ]]; then
+            echo "::error::Unexpected symlink in source data"
+            exit 1
+          fi
+          revision=$(git -C ../slasher rev-parse HEAD)
+          options=()
+          if [[ "$DRY_RUN" != true ]]; then options+=(--apply); fi
+          {
+            echo "Source: [Slasher contributors at $revision](https://github.com/KingslayerKyle/hash-slinging-slasher/tree/$revision/all_names)"
+            echo
+            python3 -B scripts/sync_slasher.py ../slasher "${options[@]}"
+          } | tee "$RUNNER_TEMP/slasher.md" >> "$GITHUB_STEP_SUMMARY"
+          git diff --check -- csv/
+
+      - name: Open or refresh the review PR
+        if: github.event_name == 'schedule' || !inputs.dry_run
+        uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8
+        with:
+          path: cndb
+          add-paths: csv/*.csv
+          branch: automation/sync-slasher
+          base: main
+          title: Sync missing asset names from Slasher
+          commit-message: Sync missing asset names from Slasher
+          body-path: ${{ runner.temp }}/slasher.md
