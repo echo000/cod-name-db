@@ -3,6 +3,7 @@ name: Build and Release Rust Artifacts
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - 'csv/**'
 
